@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { Command } from 'commander';
 import { publicIpv4 } from 'public-ip';
 import * as ec2rules from '../lib/ec2-security-groups.js';
 
@@ -31,28 +32,43 @@ async function removeOld(groupId: string) {
   await Promise.all(all);
 }
 
-async function perform(action: string, groupId: string): Promise<void> {
-  if (groupId === undefined) {
-    const resolvedGroupId = await ec2rules.findGroupId(DEFAULT_SSH_GROUP_NAME);
-    if (!resolvedGroupId) {
-      throw new Error('Failed to resolve group name to id');
-    }
-    console.log('resolved group "%s" to "%s"', DEFAULT_SSH_GROUP_NAME, resolvedGroupId);
-    return perform(action, resolvedGroupId);
+async function resolveGroupId() {
+  const groupId = await ec2rules.findGroupId(DEFAULT_SSH_GROUP_NAME);
+  if (!groupId) {
+    throw new Error('Failed to resolve group name to id');
   }
-
-  if (action === 'add' || action === 'a' || !action) {
-    return add(groupId)
-      .then(() => ec2rules.dumpIncommingRules(groupId));
-  }
-  if (action === 'remove' || action === 'r') {
-    return removeOld(groupId)
-      .then(() => ec2rules.dumpIncommingRules(groupId));
-  }
-  throw new Error(`unknown action ${action}`);
+  console.log('resolved group "%s" to "%s"', DEFAULT_SSH_GROUP_NAME, groupId);
+  return groupId;
 }
 
-perform(process.argv[2], process.argv[3])
-  .then(() => process.exit(0))
-  .catch((err: Error) => console.error(err.message))
-  .then(() => process.exit(1));
+async function perform(action: (id: string) => Promise<void>, groupId?: string) {
+  const id = groupId ?? await resolveGroupId();
+  if (!id.trim()) {
+    throw new Error('Group ID cannot be empty');
+  }
+  await action(id);
+  await ec2rules.dumpIncommingRules(id);
+}
+
+const program = new Command()
+  .name('allow-ssh')
+  .description('Manage SSH access in a security group. With no arguments, run add.')
+  .allowExcessArguments(false);
+
+program.command('add [groupId]')
+  .alias('a')
+  .description('Allow SSH from the current public IP')
+  .action((groupId?: string) => perform(add, groupId));
+
+program.command('remove [groupId]')
+  .alias('r')
+  .description('Remove SSH rules added by this tool')
+  .action((groupId?: string) => perform(removeOld, groupId));
+
+// A default subcommand would also treat misspelled commands as group IDs.
+const args = process.argv.slice(2);
+program.parseAsync(args.length ? args : ['add'], { from: 'user' })
+  .catch((err: Error) => {
+    console.error(err.message);
+    process.exitCode = 1;
+  });
